@@ -951,7 +951,7 @@ LRESULT CALLBACK TaskbarWidgetManager::WindowProc(HWND window, UINT message, WPA
         return 0;
     }
     case WM_MBUTTONUP:
-        send(Input::Mute, 0);
+        send(Input::MiddleClick, 0);
         return 0;
     case WM_MOUSEWHEEL:
     {

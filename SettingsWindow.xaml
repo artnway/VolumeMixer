@@ -113,6 +113,15 @@
                         </Grid>
                         <Border Style="{StaticResource RowSeparator}"/>
                         <Grid Style="{StaticResource SettingRow}" ColumnSpacing="12" ColumnDefinitions="*,Auto">
+                            <TextBlock Text="Middle-click action" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="MiddleClickActionBox" Grid.Column="1" Width="156" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Middle-click action">
+                                <ComboBoxItem Content="Mute / unmute"/>
+                                <ComboBoxItem Content="Next output device"/>
+                            </ComboBox>
+                        </Grid>
+                        <Border Style="{StaticResource RowSeparator}"/>
+                        <Grid Style="{StaticResource SettingRow}" ColumnSpacing="12" ColumnDefinitions="*,Auto">
                             <TextBlock Text="Show 0 in number mode while muted" VerticalAlignment="Center"/>
                             <ToggleSwitch x:Name="MutedVolumeToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}" AutomationProperties.Name="Show 0 in number mode while muted"/>
                         </Grid>

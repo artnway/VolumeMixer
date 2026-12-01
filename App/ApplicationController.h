@@ -22,6 +22,7 @@ private:
     LRESULT HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     void FinishExit();
     void ToggleMixer(POINT anchor);
+    void HandleMiddleClick();
     void ShowMixer(POINT anchor);
     void ShowTrayMenu(POINT anchor);
     void ShowSettings();

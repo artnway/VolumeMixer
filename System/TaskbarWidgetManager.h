@@ -14,7 +14,7 @@ public:
     static constexpr UINT LayoutMessage = WM_APP + 5;
     static constexpr UINT InputMessage = WM_APP + 6;
     static constexpr UINT_PTR LayoutTimer = 100;
-    enum class Input { ToggleMixer, Menu, Mute, Volume, Device };
+    enum class Input { ToggleMixer, Menu, MiddleClick, Volume, Device };
 
     ~TaskbarWidgetManager();
     void Initialize(HWND host);

@@ -26,7 +26,8 @@ The installer is unsigned, so Windows SmartScreen may show a warning. [Release n
 ## Controls
 
 - Click the taskbar widget or tray icon to toggle the mixer. Right-click for output devices, mute, and Settings.
-- The taskbar ring shows master volume around a speaker icon or a number from 0 to 100. Scroll over the widget to adjust volume, hold Ctrl while scrolling to switch devices, or middle-click to toggle mute. The default volume step is 2%.
+- The taskbar ring shows master volume around a speaker icon or a number from 0 to 100. Scroll over the widget to adjust volume or hold Ctrl while scrolling to switch devices. The default volume step is 2%.
+- Use **Settings → Taskbar → Middle-click action** to choose mute/unmute or switch to the next output device. The default is mute/unmute. Device switching follows the same favorites order as the keyboard shortcut.
 - In the mixer, click the output device icon to cycle through devices or right-click to see the list. In **Settings → Devices**, you can hide outputs and reorder favorites. Disconnected outputs are skipped. Without favorites, cycling uses all available visible outputs.
 - Open an app channel's menu to enter a volume, pin the channel, or hide it. You can reorder pinned channels. If an app has multiple audio sessions, its fader and meter show the highest volume and peak, respectively. Moving the fader adjusts all of that app's current sessions.
 - The mixer opens at the right edge of the monitor's work area. Drag a blank area to move it or drag an edge or corner to resize it. Its position and size are saved. The dot in the upper-right corner turns white when the mixer is pinned.

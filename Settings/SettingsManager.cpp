@@ -99,6 +99,8 @@ SettingsModel SettingsManager::Load() const
         settings.integrationMode = integration == L"TrayOnly" ? IntegrationMode::TrayOnly : integration == L"TaskbarOnly" ? IntegrationMode::TaskbarOnly : IntegrationMode::TaskbarAndTray;
         auto const taskbar = ReadString(json, L"taskbarIndicator", L"VolumePercentage");
         settings.taskbarIndicator = taskbar == L"IconOnly" ? TaskbarIndicator::IconOnly : TaskbarIndicator::VolumePercentage;
+        settings.middleClickAction = ReadString(json, L"middleClickAction", L"ToggleMute") == L"NextDevice"
+            ? MiddleClickAction::NextDevice : MiddleClickAction::ToggleMute;
         settings.showAudioActivityMeters = ReadBoolean(json, L"showAudioActivityMeters", true);
         settings.showChannelPercentages = ReadBoolean(json, L"showChannelPercentages", false);
         settings.taskbarWheelEnabled = ReadBoolean(json, L"taskbarWheelEnabled", true);
@@ -233,6 +235,8 @@ bool SettingsManager::Save(SettingsModel const& settings) const try
         settings.integrationMode == IntegrationMode::TrayOnly ? L"TrayOnly" : settings.integrationMode == IntegrationMode::TaskbarOnly ? L"TaskbarOnly" : L"TaskbarAndTray"));
     json.SetNamedValue(L"taskbarIndicator", winrt::Windows::Data::Json::JsonValue::CreateStringValue(
         settings.taskbarIndicator == TaskbarIndicator::IconOnly ? L"IconOnly" : L"VolumePercentage"));
+    json.SetNamedValue(L"middleClickAction", winrt::Windows::Data::Json::JsonValue::CreateStringValue(
+        settings.middleClickAction == MiddleClickAction::NextDevice ? L"NextDevice" : L"ToggleMute"));
     json.SetNamedValue(L"showAudioActivityMeters", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.showAudioActivityMeters));
     json.SetNamedValue(L"showChannelPercentages", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.showChannelPercentages));
     json.SetNamedValue(L"taskbarWheelEnabled", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.taskbarWheelEnabled));

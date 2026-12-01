@@ -146,6 +146,7 @@ namespace winrt::VolumeMixer::implementation
         }
         ThemeComboBox().SelectionChanged(changed);
         IntegrationComboBox().SelectionChanged(changed);
+        MiddleClickActionBox().SelectionChanged(changed);
         GlassTintSwatch().Fill(m_tintBrush);
         m_appWindow.Closing([this](Microsoft::UI::Windowing::AppWindow const&, AppWindowClosingEventArgs const& args)
         {
@@ -185,6 +186,7 @@ namespace winrt::VolumeMixer::implementation
         }
         IntegrationComboBox().SelectedIndex(static_cast<int>(settings.integrationMode));
         TaskbarIndicatorComboBox().SelectedIndex(static_cast<int>(settings.taskbarIndicator));
+        MiddleClickActionBox().SelectedIndex(static_cast<int>(settings.middleClickAction));
         MetersToggle().IsChecked(settings.showAudioActivityMeters);
         ChannelPercentagesToggle().IsChecked(settings.showChannelPercentages);
         TaskbarWheelToggle().IsOn(settings.taskbarWheelEnabled);
@@ -405,6 +407,8 @@ namespace winrt::VolumeMixer::implementation
         }
         m_settings.integrationMode = static_cast<IntegrationMode>(IntegrationComboBox().SelectedIndex());
         m_settings.taskbarIndicator = static_cast<TaskbarIndicator>(TaskbarIndicatorComboBox().SelectedIndex());
+        m_settings.middleClickAction = MiddleClickActionBox().SelectedIndex() == static_cast<int>(MiddleClickAction::NextDevice)
+            ? MiddleClickAction::NextDevice : MiddleClickAction::ToggleMute;
         m_settings.showAudioActivityMeters = MetersToggle().IsChecked().Value();
         m_settings.showChannelPercentages = ChannelPercentagesToggle().IsChecked().Value();
         m_settings.taskbarWheelEnabled = TaskbarWheelToggle().IsOn();

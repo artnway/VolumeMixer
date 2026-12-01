@@ -27,6 +27,12 @@ enum class TaskbarIndicator
     VolumePercentage
 };
 
+enum class MiddleClickAction
+{
+    ToggleMute,
+    NextDevice
+};
+
 enum class MixerBackdrop
 {
     Mica,
@@ -50,6 +56,7 @@ struct SettingsModel
     HotkeyBindings hotkeys{ L"Ctrl+Alt+V" };
     IntegrationMode integrationMode{ IntegrationMode::TaskbarAndTray };
     TaskbarIndicator taskbarIndicator{ TaskbarIndicator::VolumePercentage };
+    MiddleClickAction middleClickAction{ MiddleClickAction::ToggleMute };
     bool showAudioActivityMeters{ true };
     bool showChannelPercentages{ false };
     bool taskbarWheelEnabled{ true };

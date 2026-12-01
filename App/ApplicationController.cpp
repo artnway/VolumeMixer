@@ -236,8 +236,8 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
         case TaskbarWidgetManager::Input::Menu:
             ShowTrayMenu({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
             break;
-        case TaskbarWidgetManager::Input::Mute:
-            m_audio.ToggleMasterMute();
+        case TaskbarWidgetManager::Input::MiddleClick:
+            HandleMiddleClick();
             break;
         case TaskbarWidgetManager::Input::Volume:
             if (m_settings.taskbarWheelEnabled)
@@ -305,6 +305,10 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
             POINT cursor{};
             GetCursorPos(&cursor);
             ShowTrayMenu(cursor);
+        }
+        else if (notification == WM_MBUTTONUP)
+        {
+            HandleMiddleClick();
         }
         return 0;
     }
@@ -594,6 +598,18 @@ void ApplicationController::ReadTaskbarTheme()
     m_lightTaskbar = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && light != 0;
     m_taskbar.SetLightTheme(m_lightTaskbar);
+}
+
+void ApplicationController::HandleMiddleClick()
+{
+    if (m_settings.middleClickAction == MiddleClickAction::NextDevice)
+    {
+        m_audio.CycleDevice(m_settings.favoriteDevices);
+    }
+    else
+    {
+        m_audio.ToggleMasterMute();
+    }
 }
 
 void ApplicationController::RefreshWidgetLayout(bool refreshIntegration)
