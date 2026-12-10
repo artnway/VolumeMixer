@@ -28,7 +28,7 @@ namespace
     struct DECLSPEC_UUID("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9") CPolicyConfigClient;
 }
 
-HRESULT PolicyConfigAdapter::SetDefaultPlaybackDevice(IMMDeviceEnumerator& devices, std::wstring const& deviceId, unsigned roles)
+HRESULT PolicyConfigAdapter::SetDefaultDevice(IMMDeviceEnumerator& devices, EDataFlow flow, std::wstring const& deviceId, unsigned roles)
 {
     if (deviceId.empty())
     {
@@ -43,7 +43,7 @@ HRESULT PolicyConfigAdapter::SetDefaultPlaybackDevice(IMMDeviceEnumerator& devic
     auto const read = [&](ERole role, std::wstring& id) -> HRESULT
     {
         winrt::com_ptr<IMMDevice> device;
-        auto const status = devices.GetDefaultAudioEndpoint(eRender, role, device.put());
+        auto const status = devices.GetDefaultAudioEndpoint(flow, role, device.put());
         if (status == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) return S_OK;
         if (FAILED(status)) return status;
         wil::unique_cotaskmem_string endpointId;

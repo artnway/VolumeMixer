@@ -23,6 +23,8 @@ public:
     static constexpr UINT PeakStateMessage = WM_APP + 4;
     static constexpr UINT MasterStateMessage = WM_APP + 7;
 
+    static constexpr UINT CaptureStateMessage = WM_APP + 8;
+
     ~AudioStateService();
     void Start(HWND target, UINT stateMessage, unsigned roles, std::vector<std::wstring> hiddenDevices);
     void Stop();
@@ -33,12 +35,17 @@ public:
     uint64_t SetMasterVolume(double value, std::wstring const& deviceId);
     void AdjustMasterVolume(double delta);
     void ToggleMasterMute();
+    void AdjustCaptureVolume(double delta);
+    void ToggleCaptureMute();
+    void SwitchCaptureDevice(std::wstring const& id);
+    void SetCaptureActivityEnabled(bool enabled);
     void SetApplicationVolume(std::wstring const& appId, double value, std::wstring const& deviceId);
     void SetApplicationMute(std::wstring const& appId, bool muted);
     void SwitchToDevice(std::wstring const& deviceId);
     void CycleDevice(std::vector<std::wstring> favorites, int steps = 1);
     void StartMetering();
     void StopMetering();
+    void SetTaskbarMetering(bool enabled);
     bool TakeLatestPeaks(AudioPeakSnapshot& snapshot);
 
 private:
@@ -66,7 +73,10 @@ private:
     void PostTask(Task task);
     void InitializeAudio();
     void ShutdownAudio();
-    void ReloadDevices();
+    std::vector<AudioDeviceModel> ReadDevices(EDataFlow flow);
+    void ReloadCaptureDevices();
+    void PublishCaptureState();
+    IAudioEndpointVolume* CurrentCaptureVolume();
     void ReloadDefaultDevice(bool forceReconnect = false);
     void DisconnectDefaultDevice();
     void RefreshSessions(IAudioSessionControl* pending = nullptr);
@@ -75,6 +85,7 @@ private:
     void Publish(bool refreshAllSessions = true);
     MasterVolumeState ReadMasterVolume();
     void PublishMasterVolume();
+    void UpdateMeterTimer();
     void PublishPeaks();
     void ClearPendingPeaks();
     void ApplyPendingApplicationVolumes(bool publish);
@@ -98,6 +109,7 @@ private:
     static constexpr UINT ApplicationWriteMessage = WM_APP + 30;
     static constexpr UINT_PTR AudioRetryTimer = 2;
     static constexpr UINT_PTR ApplicationWriteTimer = 3;
+    static constexpr UINT_PTR CaptureTimer = 4;
 
     friend class ::AudioDeviceCallback;
     friend class ::AudioEndpointCallback;
@@ -132,6 +144,9 @@ private:
     std::mutex m_applicationWriteMutex;
     std::unordered_map<std::wstring, ApplicationWrite> m_pendingApplicationWrites;
     std::atomic_bool m_meteringRequested{};
+    std::atomic_bool m_taskbarMeteringRequested{};
+    bool m_meterTimerRunning{};
+    std::chrono::steady_clock::time_point m_lastNonzeroPeak;
     AudioPeakSnapshot m_sampledPeaks;
     std::mutex m_peakMutex;
     AudioPeakSnapshot m_latestPeaks;
@@ -143,7 +158,6 @@ private:
     winrt::com_ptr<IAudioEndpointVolume> m_endpointVolume;
     winrt::com_ptr<IAudioSessionManager2> m_sessionManager;
     winrt::com_ptr<IAudioMeterInformation> m_masterMeter;
-    float m_masterMeterGain{};
     winrt::com_ptr<IMMNotificationClient> m_deviceEvents;
     winrt::com_ptr<IAudioEndpointVolumeCallback> m_volumeEvents;
     winrt::com_ptr<IAudioSessionNotification> m_sessionEvents;
@@ -151,6 +165,11 @@ private:
     std::vector<Session> m_sessions;
     std::vector<AudioDeviceModel> m_devices;
     std::vector<std::wstring> m_hiddenDevices;
+    CaptureState m_capture;
+    CaptureState m_publishedCapture;
+    winrt::com_ptr<IAudioEndpointVolume> m_captureVolume;
+    std::vector<winrt::com_ptr<IAudioSessionManager2>> m_captureSessions;
+    bool m_captureActivityEnabled{};
     std::wstring m_deviceId;
     std::wstring m_deviceName;
     std::wstring m_deviceIconPath;

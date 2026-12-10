@@ -147,6 +147,8 @@ namespace winrt::VolumeMixer::implementation
         ThemeComboBox().SelectionChanged(changed);
         IntegrationComboBox().SelectionChanged(changed);
         MiddleClickActionBox().SelectionChanged(changed);
+        ShowMicrophoneToggle().Toggled(changed);
+        ShowPlaybackPeakToggle().Toggled(changed);
         GlassTintSwatch().Fill(m_tintBrush);
         m_appWindow.Closing([this](Microsoft::UI::Windowing::AppWindow const&, AppWindowClosingEventArgs const& args)
         {
@@ -191,6 +193,8 @@ namespace winrt::VolumeMixer::implementation
         ChannelPercentagesToggle().IsChecked(settings.showChannelPercentages);
         TaskbarWheelToggle().IsOn(settings.taskbarWheelEnabled);
         AlwaysSpeakerToggle().IsOn(settings.alwaysShowSpeaker);
+        ShowMicrophoneToggle().IsOn(settings.showTaskbarMicrophone);
+        ShowPlaybackPeakToggle().IsOn(settings.showTaskbarPlaybackPeak);
         UpdateTaskbarPreview();
         MutedVolumeToggle().IsOn(settings.zeroWhenMuted);
         StartMinimizedToggle().IsOn(settings.startMinimized);
@@ -413,6 +417,8 @@ namespace winrt::VolumeMixer::implementation
         m_settings.showChannelPercentages = ChannelPercentagesToggle().IsChecked().Value();
         m_settings.taskbarWheelEnabled = TaskbarWheelToggle().IsOn();
         m_settings.alwaysShowSpeaker = AlwaysSpeakerToggle().IsOn();
+        m_settings.showTaskbarMicrophone = ShowMicrophoneToggle().IsOn();
+        m_settings.showTaskbarPlaybackPeak = ShowPlaybackPeakToggle().IsOn();
         m_settings.zeroWhenMuted = MutedVolumeToggle().IsOn();
         m_settings.startMinimized = StartMinimizedToggle().IsOn();
         m_settings.hideOnFocusLoss = HideOnFocusToggle().IsOn();

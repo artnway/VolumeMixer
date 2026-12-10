@@ -270,14 +270,14 @@ namespace
         }
     }
 
-    void CenterNumberInk(std::uint32_t* pixels, int width, int height)
+    void CenterNumberInk(std::uint32_t* pixels, int width, int height, int stride)
     {
         RECT ink{width, height, 0, 0};
         for (int y = 0; y < height; ++y)
         {
             for (int x = 0; x < width; ++x)
             {
-                if ((pixels[y * width + x] & 0xffu) <= 8) continue;
+                if ((pixels[y * stride + x] & 0xffu) <= 8) continue;
                 ink.left = std::min<LONG>(ink.left, x);
                 ink.top = std::min<LONG>(ink.top, y);
                 ink.right = std::max<LONG>(ink.right, x + 1);
@@ -294,7 +294,11 @@ namespace
         auto const dy = static_cast<int>(std::floor(sourceY));
         auto const weightX = sourceX - dx;
         auto const weightY = sourceY - dy;
-        std::vector<std::uint32_t> const original(pixels, pixels + width * height);
+        std::vector<std::uint32_t> original(width * height);
+        for (int y = 0; y < height; ++y)
+        {
+            std::copy_n(pixels + y * stride, width, original.data() + y * width);
+        }
         auto const coverage = [&](int x, int y)
         {
             return x >= 0 && x < width && y >= 0 && y < height ? original[y * width + x] & 0xffu : 0u;
@@ -305,12 +309,12 @@ namespace
             {
                 auto const top = std::lerp(coverage(x + dx, y + dy), coverage(x + dx + 1, y + dy), weightX);
                 auto const bottom = std::lerp(coverage(x + dx, y + dy + 1), coverage(x + dx + 1, y + dy + 1), weightX);
-                pixels[y * width + x] = static_cast<unsigned>(std::lround(std::lerp(top, bottom, weightY))) * 0x010101u;
+                pixels[y * stride + x] = static_cast<unsigned>(std::lround(std::lerp(top, bottom, weightY))) * 0x010101u;
             }
         }
     }
 
-    void DrawVolumeRing(std::uint32_t* pixels, int width, int height, int diameter, UINT dpi, unsigned volume)
+    void DrawVolumeRing(std::uint32_t* pixels, int width, int height, int stride, int diameter, UINT dpi, unsigned volume, unsigned peak = 0)
     {
         constexpr auto turn = 2 * std::numbers::pi;
         auto const halfStroke = 1.0 * dpi / USER_DEFAULT_SCREEN_DPI;
@@ -318,7 +322,16 @@ namespace
         auto const centerX = width / 2.0;
         auto const reach = static_cast<int>(std::ceil(radius + halfStroke + 0.5));
         auto const centerY = height / 2.0;
-        auto const arc = turn * volume / 100.0;
+        auto const arc = turn * (volume / 100.0);
+        auto const peakArc = turn * (std::min(volume, peak) / 100.0);
+        auto const sweepAt = [&](double angle, double end)
+        {
+            if (end == turn) return 1.0;
+            if (end == 0) return 0.0;
+            double const distance = angle <= end ? std::min(angle, end - angle)
+                : -std::min(angle - end, turn - angle);
+            return std::clamp(0.5 + distance * radius, 0.0, 1.0);
+        };
         for (int y = std::max(0, height / 2 - reach); y < std::min(height, height / 2 + reach + 1); ++y)
         {
             for (int x = std::max(0, static_cast<int>(centerX) - reach);
@@ -331,13 +344,11 @@ namespace
                 if (ring == 0) continue;
                 auto angle = std::atan2(dx, -dy);
                 if (angle < 0) angle += turn;
-                double const distance = angle <= arc ? std::min(angle, arc - angle)
-                    : -std::min(angle - arc, turn - angle);
-                auto const sweep = volume == 100 ? 1.0 : volume == 0 ? 0.0
-                    : std::clamp(0.5 + distance * radius, 0.0, 1.0);
-                auto const coverage = static_cast<unsigned>(ring * (60 + 195 * sweep));
-                auto& pixel = pixels[y * width + x];
-                pixel = std::max(pixel & 0xffu, coverage) * 0x010101u;
+                auto const coverage = static_cast<unsigned>(ring * (60 + 195 * sweepAt(angle, arc)));
+                auto const peakCoverage = peakArc == 0 ? 0u : static_cast<unsigned>(ring * 255 * sweepAt(angle, peakArc));
+                auto& pixel = pixels[y * stride + x];
+                // Keep the peak mask in the difference between blue and red until compositing.
+                pixel = std::max(pixel & 0xffu, coverage) * 0x010101u - (peakCoverage << 16);
             }
         }
     }
@@ -445,6 +456,7 @@ void TaskbarWidgetManager::Measure(std::stop_token stop)
         {
             unsigned revision;
             bool confirmSoon;
+            bool showCapture;
             std::vector<Placement> previousPlacements;
             {
                 std::unique_lock lock(m_mutex);
@@ -454,6 +466,7 @@ void TaskbarWidgetManager::Measure(std::stop_token stop)
                 }
                 revision = m_layoutRevision;
                 confirmSoon = m_layoutCheckRequested;
+                showCapture = m_showCapture;
                 m_layoutCheckRequested = false;
                 previousPlacements = m_placements;
             }
@@ -545,15 +558,19 @@ void TaskbarWidgetManager::Measure(std::stop_token stop)
                 nearby.left = std::max(nearby.left, edge - Pixels(256, dpi));
                 auto const maxHeight = static_cast<int>(bar.bottom - bar.top) - Pixels(4, dpi);
                 auto const size = std::min(Pixels(PreferredSlotSize, dpi), maxHeight);
-                auto slot = FindSlot(nearby, edge, size, size, gap, controls);
-                if (IsRectEmpty(&slot))
+                auto const compact = std::min(size, Pixels(CompactSlotSize, dpi));
+                auto const find = [&](int cell, bool paired)
                 {
-                    auto const compact = std::min(size, Pixels(CompactSlotSize, dpi));
-                    if (compact < size)
-                    {
-                        slot = FindSlot(nearby, edge, compact, compact, gap, controls);
-                    }
+                    return FindSlot(nearby, edge, paired ? cell * 2 + gap : cell, cell, gap, controls);
+                };
+                RECT slot{};
+                if (showCapture)
+                {
+                    slot = find(size, true);
+                    if (IsRectEmpty(&slot) && compact < size) slot = find(compact, true);
                 }
+                if (IsRectEmpty(&slot)) slot = find(size, false);
+                if (IsRectEmpty(&slot) && compact < size) slot = find(compact, false);
                 auto const prior = std::ranges::find(previousPlacements, taskbar, &Placement::taskbar);
                 RECT pendingCloserSlot{};
                 if (!IsRectEmpty(&slot) && prior != previousPlacements.end() && prior->dpi == dpi
@@ -728,6 +745,7 @@ bool TaskbarWidgetManager::ApplyLayout()
         widget.taskbarBounds = placement.bar;
         widget.lastPlacement = placement.measuredAt;
         bool const repaint = widget.dpi != placement.dpi || widget.light != light
+            || widget.activityColor != m_activityColor
             || widget.slot.right - widget.slot.left != placement.slot.right - placement.slot.left
             || widget.slot.bottom - widget.slot.top != placement.slot.bottom - placement.slot.top;
         widget.slot = placement.slot;
@@ -735,6 +753,7 @@ bool TaskbarWidgetManager::ApplyLayout()
         {
             widget.dpi = placement.dpi;
             widget.light = light;
+            widget.activityColor = m_activityColor;
             if (!widget.Paint())
             {
                 m_widgets.erase(at);
@@ -804,6 +823,56 @@ void TaskbarWidgetManager::Update(bool available, unsigned volume, bool muted, b
     }
 }
 
+void TaskbarWidgetManager::SetOutputPeak(unsigned peak)
+{
+    if (peak == m_outputPeak) return;
+    m_outputPeak = peak;
+    for (auto const& widget : m_widgets)
+    {
+        if (IsWindowVisible(widget->window)) widget->Paint();
+    }
+}
+
+void TaskbarWidgetManager::UpdateCapture(bool visible, unsigned volume, bool muted, bool inUse,
+    std::wstring const& tooltip)
+{
+    bool const visibilityChanged = m_showCapture != visible;
+    bool const repaint = visibilityChanged || m_captureVolume != volume || m_captureMuted != muted
+        || m_captureInUse != inUse;
+    if (visibilityChanged)
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            m_showCapture = visible;
+            ++m_layoutRevision;
+            m_layoutCheckRequested = true;
+        }
+        m_wake.notify_one();
+    }
+    m_captureVolume = volume;
+    m_captureMuted = muted;
+    m_captureInUse = inUse;
+    if (!repaint && m_captureTooltip == tooltip) return;
+    m_captureTooltip = tooltip;
+    for (auto const& widget : m_widgets)
+    {
+        if (visibilityChanged) widget->captureWheelRemainder = 0;
+        if (!visible && widget->hover == Widget::Hover::Capture) widget->hover = Widget::Hover::None;
+        widget->UpdateTooltip();
+        if (repaint && widget->HasCaptureSlot()) widget->Paint();
+    }
+}
+
+bool TaskbarWidgetManager::Widget::HasCaptureSlot() const
+{
+    return slot.right - slot.left > slot.bottom - slot.top;
+}
+
+bool TaskbarWidgetManager::Widget::HitCapture(int x) const
+{
+    return manager->m_showCapture && HasCaptureSlot() && x >= 0 && x < slot.bottom - slot.top;
+}
+
 TaskbarWidgetManager::Widget::~Widget()
 {
     if (tooltip)
@@ -824,7 +893,7 @@ void TaskbarWidgetManager::Widget::UpdateTooltip() const
         tool.uFlags = TTF_IDISHWND;
         tool.hwnd = manager->m_host;
         tool.uId = reinterpret_cast<UINT_PTR>(window);
-        tool.lpszText = manager->m_tooltip.data();
+        tool.lpszText = hover == Hover::Capture ? manager->m_captureTooltip.data() : manager->m_tooltip.data();
         SendMessageW(tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&tool));
     }
 }
@@ -855,8 +924,10 @@ bool TaskbarWidgetManager::Widget::Paint() const
     PatBlt(dc, 0, 0, width, height, BLACKNESS);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
-    auto const diameter = std::min(Pixels(34, dpi), std::min<int>(width, height) - Pixels(6, dpi));
-    RECT const bounds{0, 0, width, height};
+    auto const cell = std::min<int>(width, height);
+    auto const outputLeft = width - cell;
+    auto const diameter = std::min(Pixels(34, dpi), cell - Pixels(6, dpi));
+    RECT const bounds{outputLeft, 0, width, height};
     if (manager->m_showNumber)
     {
         auto const value = manager->m_muted && manager->m_zeroWhenMuted ? 0u : manager->m_volume;
@@ -872,31 +943,66 @@ bool TaskbarWidgetManager::Widget::Paint() const
             manager->m_muted || !manager->m_available), L'\0'};
         DrawCentered(dc, icon, bounds, std::min(Pixels(19, dpi), diameter * 5 / 9), L"Segoe Fluent Icons");
     }
+    bool const showCapture = manager->m_showCapture && HasCaptureSlot();
+    if (showCapture)
+    {
+        SetTextColor(dc, RGB(255, 255, 255));
+        wchar_t const icon[]{manager->m_captureMuted ? L'\uEC54' : L'\uE720', L'\0'};
+        DrawCentered(dc, icon, RECT{0, 0, cell, height}, std::min(Pixels(19, dpi), diameter * 5 / 9),
+            L"Segoe Fluent Icons");
+    }
     GdiFlush();
     auto const pixels = static_cast<std::uint32_t*>(bits);
     if (manager->m_showNumber)
     {
-        CenterNumberInk(pixels, width, height);
+        CenterNumberInk(pixels + outputLeft, cell, height, width);
     }
     auto const ringVolume = manager->m_muted || !manager->m_available ? 0u : manager->m_volume;
-    DrawVolumeRing(pixels, width, height, diameter, dpi, ringVolume);
+    DrawVolumeRing(pixels + outputLeft, cell, height, width, diameter, dpi, ringVolume, manager->m_outputPeak);
+    if (showCapture)
+    {
+        DrawVolumeRing(pixels, cell, height, width, diameter, dpi, manager->m_captureMuted ? 0u : manager->m_captureVolume);
+    }
     double const hoverRadius = (diameter + Pixels(6, dpi)) / 2.0;
     for (LONG y = 0; y < height; ++y)
     {
         auto const dy = y + 0.5 - height / 2.0;
         for (LONG x = 0; x < width; ++x)
         {
-            unsigned background = 1; // Minimal alpha keeps even the rounded corners clickable.
-            if (hover)
+            bool const capture = showCapture && x < cell;
+            if (!capture && x < outputLeft) continue;
+            unsigned background = 1; // Minimal alpha keeps each button's corners clickable.
+            if (hover == (capture ? Hover::Capture : Hover::Output))
             {
-                auto const dx = x + 0.5 - width / 2.0;
+                auto const dx = x - (capture ? 0 : outputLeft) + 0.5 - cell / 2.0;
                 auto const fill = std::clamp(hoverRadius + 0.5 - std::hypot(dx, dy), 0.0, 1.0);
                 background += static_cast<unsigned>(std::lround(21 * fill));
             }
             auto& pixel = pixels[y * width + x];
             unsigned const coverage = pixel & 0xffu;
             unsigned const alpha = coverage + background * (255 - coverage) / 255;
-            pixel = (alpha << 24) | (light ? 0u : alpha * 0x010101u);
+            if (capture && manager->m_captureInUse)
+            {
+                auto const channel = [&](unsigned value)
+                {
+                    return (value * coverage + (light ? 0u : 255u) * (alpha - coverage)) / 255u;
+                };
+                pixel = (alpha << 24) | (channel(GetRValue(activityColor)) << 16)
+                    | (channel(GetGValue(activityColor)) << 8) | channel(GetBValue(activityColor));
+            }
+            else if (!capture && manager->m_outputPeak && coverage > ((pixel >> 16) & 0xffu))
+            {
+                auto const redCoverage = coverage - ((pixel >> 16) & 0xffu);
+                auto const color = light ? RGB(190, 24, 35) : RGB(239, 51, 57);
+                auto const base = light ? 0u : alpha - redCoverage;
+                auto const channel = [&](unsigned value) { return base + value * redCoverage / 255u; };
+                pixel = (alpha << 24) | (channel(GetRValue(color)) << 16)
+                    | (channel(GetGValue(color)) << 8) | channel(GetBValue(color));
+            }
+            else
+            {
+                pixel = (alpha << 24) | (light ? 0u : alpha * 0x010101u);
+            }
         }
     }
     SIZE size{width, height};
@@ -930,16 +1036,21 @@ LRESULT CALLBACK TaskbarWidgetManager::WindowProc(HWND window, UINT message, WPA
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
     case WM_MOUSEMOVE:
-        if (!widget->hover)
+    {
+        auto const hover = widget->HitCapture(GET_X_LPARAM(lParam)) ? Widget::Hover::Capture : Widget::Hover::Output;
+        if (widget->hover != hover)
         {
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window};
             TrackMouseEvent(&track);
-            widget->hover = true;
+            widget->hover = hover;
+            if (widget->tooltip) SendMessageW(widget->tooltip, TTM_POP, 0, 0);
+            widget->UpdateTooltip();
             widget->Paint();
         }
         return 0;
+    }
     case WM_MOUSELEAVE:
-        widget->hover = false;
+        widget->hover = Widget::Hover::None;
         widget->Paint();
         return 0;
     case WM_LBUTTONUP:
@@ -951,7 +1062,7 @@ LRESULT CALLBACK TaskbarWidgetManager::WindowProc(HWND window, UINT message, WPA
         return 0;
     }
     case WM_MBUTTONUP:
-        send(Input::MiddleClick, 0);
+        send(widget->HitCapture(GET_X_LPARAM(lParam)) ? Input::CaptureMute : Input::MiddleClick, 0);
         return 0;
     case WM_MOUSEWHEEL:
     {
@@ -959,14 +1070,18 @@ LRESULT CALLBACK TaskbarWidgetManager::WindowProc(HWND window, UINT message, WPA
         RECT rect{};
         if (GetWindowRect(window, &rect) && PtInRect(&rect, cursor))
         {
+            int const x = cursor.x - rect.left;
+            bool const capture = widget->HitCapture(x);
+            if (!capture && x < (rect.right - rect.left) - (rect.bottom - rect.top)) return 0;
             bool const control = (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0;
-            auto& remainder = control ? widget->deviceWheelRemainder : widget->wheelRemainder;
+            auto& remainder = capture ? widget->captureWheelRemainder
+                : control ? widget->deviceWheelRemainder : widget->wheelRemainder;
             remainder += GET_WHEEL_DELTA_WPARAM(wParam);
             int const steps = remainder / WHEEL_DELTA;
             remainder %= WHEEL_DELTA;
             if (steps)
             {
-                send(control ? Input::Device : Input::Volume, steps);
+                send(capture ? Input::CaptureVolume : control ? Input::Device : Input::Volume, steps);
             }
         }
         return 0;

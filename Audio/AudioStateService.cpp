@@ -95,15 +95,15 @@ namespace
         return DeviceStringProperty(device, PKEY_DeviceClass_IconPath);
     }
 
-    bool IsHeadphoneEndpoint(IMMDevice& device)
+    EndpointFormFactor DeviceFormFactor(IMMDevice& device)
     {
         winrt::com_ptr<IPropertyStore> properties;
-        if (FAILED(device.OpenPropertyStore(STGM_READ, properties.put()))) return false;
+        if (FAILED(device.OpenPropertyStore(STGM_READ, properties.put()))) return UnknownFormFactor;
         PROPVARIANT value{};
-        bool const headphones = SUCCEEDED(properties->GetValue(PKEY_AudioEndpoint_FormFactor, &value))
-            && value.vt == VT_UI4 && (value.uintVal == Headphones || value.uintVal == Headset);
+        auto const form = SUCCEEDED(properties->GetValue(PKEY_AudioEndpoint_FormFactor, &value)) && value.vt == VT_UI4
+            ? static_cast<EndpointFormFactor>(value.ulVal) : UnknownFormFactor;
         PropVariantClear(&value);
-        return headphones;
+        return form;
     }
 
     std::wstring SessionString(HRESULT(STDMETHODCALLTYPE IAudioSessionControl2::*method)(LPWSTR*), IAudioSessionControl2* control)
@@ -176,7 +176,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { m_owner->SignalDeviceChanged(); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow, ERole, LPCWSTR) override
     {
-        if (flow == eRender)
+        if (flow == eRender || flow == eCapture)
         {
             m_owner->SignalDeviceChanged();
         }
@@ -311,6 +311,8 @@ void AudioStateService::Stop()
     RequestStop();
     m_worker.join();
     m_meteringRequested = false;
+    m_taskbarMeteringRequested = false;
+    m_meterTimerRunning = false;
     m_deviceChangedPending = false;
     {
         std::lock_guard lock(m_peakMutex);
@@ -329,6 +331,7 @@ void AudioStateService::Refresh()
     PostTask([this]
     {
         ReloadDefaultDevice(true);
+        ReloadCaptureDevices();
         Publish();
     });
 }
@@ -389,6 +392,53 @@ void AudioStateService::ToggleMasterMute()
             m_endpointVolume->SetMute(!muted, &MasterWriteContext);
             PublishMasterVolume();
         }
+    });
+}
+
+void AudioStateService::AdjustCaptureVolume(double delta)
+{
+    PostTask([this, delta]
+    {
+        float volume{};
+        if (auto* endpoint = CurrentCaptureVolume(); endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&volume)))
+        {
+            endpoint->SetMasterVolumeLevelScalar(static_cast<float>(std::clamp(volume + delta, 0.0, 1.0)), nullptr);
+            PublishCaptureState();
+        }
+    });
+}
+
+void AudioStateService::ToggleCaptureMute()
+{
+    PostTask([this]
+    {
+        BOOL muted{};
+        if (auto* endpoint = CurrentCaptureVolume(); endpoint && SUCCEEDED(endpoint->GetMute(&muted)))
+        {
+            endpoint->SetMute(!muted, nullptr);
+            PublishCaptureState();
+        }
+    });
+}
+
+void AudioStateService::SwitchCaptureDevice(std::wstring const& id)
+{
+    PostTask([this, id]
+    {
+        if (!m_enumerator || std::ranges::find(m_capture.devices, id, &AudioDeviceModel::id) == m_capture.devices.end()) return;
+        auto const result = PolicyConfigAdapter::SetDefaultDevice(*m_enumerator, eCapture, id, 7);
+        ReloadCaptureDevices();
+        if (FAILED(result)) PostMessageW(m_target, CaptureStateMessage, static_cast<WPARAM>(result), 0);
+    });
+}
+
+void AudioStateService::SetCaptureActivityEnabled(bool enabled)
+{
+    PostTask([this, enabled]
+    {
+        if (m_captureActivityEnabled == enabled) return;
+        m_captureActivityEnabled = enabled;
+        ReloadCaptureDevices();
     });
 }
 
@@ -503,7 +553,7 @@ void AudioStateService::CycleDevice(std::vector<std::wstring> favorites, int ste
 void AudioStateService::ChangeDefaultDevice(std::wstring const& id)
 {
     m_deviceSwitchResult = m_enumerator
-        ? PolicyConfigAdapter::SetDefaultPlaybackDevice(*m_enumerator, id, m_roles)
+        ? PolicyConfigAdapter::SetDefaultDevice(*m_enumerator, eRender, id, m_roles)
         : E_UNEXPECTED;
     ReloadDefaultDevice();
     Publish();
@@ -512,28 +562,42 @@ void AudioStateService::ChangeDefaultDevice(std::wstring const& id)
 void AudioStateService::StartMetering()
 {
     if (m_stopping || !m_workerWindow || m_meteringRequested.exchange(true)) return;
-    PostTask([this]
-    {
-        if (!m_meteringRequested) return;
-        LARGE_INTEGER due{};
-        due.QuadPart = -MeterIntervalMs * 10'000LL;
-        if (!m_meterTimer || !SetWaitableTimer(m_meterTimer, &due, MeterIntervalMs, nullptr, nullptr, FALSE))
-        {
-            SetTimer(m_workerWindow, MeterMessage, MeterIntervalMs, nullptr);
-        }
-        PublishPeaks();
-    });
+    PostTask([this] { UpdateMeterTimer(); });
 }
 
 void AudioStateService::StopMetering()
 {
     if (!m_meteringRequested.exchange(false)) return;
-    ClearPendingPeaks();
-    PostTask([this]
+    if (!m_taskbarMeteringRequested) ClearPendingPeaks();
+    PostTask([this] { UpdateMeterTimer(); });
+}
+
+void AudioStateService::SetTaskbarMetering(bool enabled)
+{
+    if (m_taskbarMeteringRequested.exchange(enabled) == enabled) return;
+    if (!enabled && !m_meteringRequested) ClearPendingPeaks();
+    PostTask([this] { UpdateMeterTimer(); });
+}
+
+void AudioStateService::UpdateMeterTimer()
+{
+    bool const requested = m_meteringRequested || m_taskbarMeteringRequested;
+    if (requested == m_meterTimerRunning) return;
+    m_meterTimerRunning = requested;
+    if (!requested)
     {
         if (m_meterTimer) CancelWaitableTimer(m_meterTimer);
         KillTimer(m_workerWindow, MeterMessage);
-    });
+        return;
+    }
+    m_lastNonzeroPeak = std::chrono::steady_clock::now();
+    LARGE_INTEGER due{};
+    due.QuadPart = -MeterIntervalMs * 10'000LL;
+    if (!m_meterTimer || !SetWaitableTimer(m_meterTimer, &due, MeterIntervalMs, nullptr, nullptr, FALSE))
+    {
+        SetTimer(m_workerWindow, MeterMessage, MeterIntervalMs, nullptr);
+    }
+    PublishPeaks();
 }
 
 bool AudioStateService::TakeLatestPeaks(AudioPeakSnapshot& snapshot)
@@ -575,6 +639,7 @@ LRESULT AudioStateService::HandleWorkerMessage(HWND hwnd, UINT message, WPARAM w
     case DeviceChangedMessage:
         m_deviceChangedPending = false;
         ReloadDefaultDevice();
+        ReloadCaptureDevices();
         Publish();
         return 0;
     case VolumeChangedMessage:
@@ -622,6 +687,11 @@ LRESULT AudioStateService::HandleWorkerMessage(HWND hwnd, UINT message, WPARAM w
         return 0;
     }
     case WM_TIMER:
+        if (wParam == CaptureTimer)
+        {
+            PublishCaptureState();
+            return 0;
+        }
         if (wParam == ApplicationWriteTimer)
         {
             KillTimer(hwnd, ApplicationWriteTimer);
@@ -645,6 +715,7 @@ LRESULT AudioStateService::HandleWorkerMessage(HWND hwnd, UINT message, WPARAM w
         if (!SetTimer(hwnd, AudioRetryTimer, 1000, nullptr))
         {
             ReloadDefaultDevice(true);
+            ReloadCaptureDevices();
             Publish();
         }
         return 0;
@@ -739,18 +810,24 @@ void AudioStateService::InitializeAudio()
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(m_enumerator.put()))))
     {
         SetTimer(m_workerWindow, AudioRetryTimer, 1500, nullptr);
+        PublishCaptureState();
         Publish();
         return;
     }
     m_deviceEvents = winrt::com_ptr<IMMNotificationClient>(new AudioDeviceCallback(this), winrt::take_ownership_from_abi);
     m_enumerator->RegisterEndpointNotificationCallback(m_deviceEvents.get());
     ReloadDefaultDevice();
+    ReloadCaptureDevices();
     Publish();
 }
 
 void AudioStateService::ShutdownAudio()
 {
     DisconnectDefaultDevice();
+    if (m_workerWindow) KillTimer(m_workerWindow, CaptureTimer);
+    m_capture = {};
+    m_captureVolume = nullptr;
+    m_captureSessions.clear();
     if (m_enumerator && m_deviceEvents)
     {
         m_enumerator->UnregisterEndpointNotificationCallback(m_deviceEvents.get());
@@ -792,22 +869,22 @@ void AudioStateService::DisconnectDefaultDevice()
     m_deviceIconPath.clear();
 }
 
-void AudioStateService::ReloadDevices()
+std::vector<AudioDeviceModel> AudioStateService::ReadDevices(EDataFlow flow)
 {
-    m_devices.clear();
+    std::vector<AudioDeviceModel> result;
     if (!m_enumerator)
     {
-        return;
+        return result;
     }
     winrt::com_ptr<IMMDeviceCollection> devices;
-    if (FAILED(m_enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, devices.put())) || !devices)
+    if (FAILED(m_enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, devices.put())) || !devices)
     {
-        return;
+        return result;
     }
     UINT count{};
     if (FAILED(devices->GetCount(&count)))
     {
-        return;
+        return result;
     }
     for (UINT index = 0; index < count; ++index)
     {
@@ -819,18 +896,102 @@ void AudioStateService::ReloadDevices()
         AudioDeviceModel model;
         model.id = DeviceId(device.get());
         model.name = DeviceName(device.get());
-        model.iconPath = DeviceIconPath(device.get());
-        model.headphones = IsHeadphoneEndpoint(*device);
+        auto const form = DeviceFormFactor(*device);
+        if (flow == eRender)
+        {
+            model.iconPath = DeviceIconPath(device.get());
+            model.headphones = form == Headphones || form == Headset;
+        }
+        else
+        {
+            model.microphone = form == Microphone || form == Headset || form == Handset;
+        }
         if (!model.id.empty())
         {
-            m_devices.push_back(std::move(model));
+            result.push_back(std::move(model));
         }
+    }
+    return result;
+}
+
+void AudioStateService::ReloadCaptureDevices()
+{
+    m_capture = {};
+    m_captureVolume = nullptr;
+    m_captureSessions.clear();
+    m_capture.devices = ReadDevices(eCapture);
+    winrt::com_ptr<IMMDevice> device;
+    if (m_enumerator && SUCCEEDED(m_enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.put())))
+    {
+        m_capture.deviceId = DeviceId(device.get());
+        device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_INPROC_SERVER, nullptr, m_captureVolume.put_void());
+    }
+    for (auto& input : m_capture.devices)
+    {
+        input.isDefault = input.id == m_capture.deviceId;
+        if (!m_captureActivityEnabled || !input.microphone) continue;
+        winrt::com_ptr<IMMDevice> captureDevice;
+        winrt::com_ptr<IAudioSessionManager2> sessions;
+        if (SUCCEEDED(m_enumerator->GetDevice(input.id.c_str(), captureDevice.put()))
+            && SUCCEEDED(captureDevice->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, sessions.put_void())))
+        {
+            m_captureSessions.push_back(std::move(sessions));
+        }
+    }
+    if (!m_capture.devices.empty()) SetTimer(m_workerWindow, CaptureTimer, 500, nullptr);
+    else KillTimer(m_workerWindow, CaptureTimer);
+    PublishCaptureState();
+}
+
+IAudioEndpointVolume* AudioStateService::CurrentCaptureVolume()
+{
+    winrt::com_ptr<IMMDevice> device;
+    if (!m_enumerator || FAILED(m_enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.put())))
+    {
+        return nullptr;
+    }
+    if (DeviceId(device.get()) != m_capture.deviceId) ReloadCaptureDevices();
+    return m_captureVolume.get();
+}
+
+void AudioStateService::PublishCaptureState()
+{
+    float volume{};
+    BOOL muted{};
+    m_capture.available = m_captureVolume
+        && SUCCEEDED(m_captureVolume->GetMasterVolumeLevelScalar(&volume))
+        && SUCCEEDED(m_captureVolume->GetMute(&muted));
+    m_capture.volume = static_cast<unsigned>(std::lround(100 * std::clamp(volume, 0.0f, 1.0f)));
+    m_capture.muted = muted != FALSE;
+    m_capture.inUse = std::ranges::any_of(m_captureSessions, [](auto const& manager)
+    {
+        winrt::com_ptr<IAudioSessionEnumerator> sessions;
+        int count{};
+        if (FAILED(manager->GetSessionEnumerator(sessions.put())) || FAILED(sessions->GetCount(&count))) return false;
+        for (int index = 0; index < count; ++index)
+        {
+            winrt::com_ptr<IAudioSessionControl> control;
+            AudioSessionState state{};
+            if (SUCCEEDED(sessions->GetSession(index, control.put()))
+                && SUCCEEDED(control->GetState(&state)) && state == AudioSessionStateActive)
+            {
+                return true;
+            }
+        }
+        return false;
+    });
+    if (m_capture == m_publishedCapture) return;
+    auto state = std::make_unique<CaptureState>(m_capture);
+    if (PostMessageW(m_target, CaptureStateMessage, 0, reinterpret_cast<LPARAM>(state.get())))
+    {
+        m_publishedCapture = m_capture;
+        state.release();
     }
 }
 
 void AudioStateService::ReloadDefaultDevice(bool forceReconnect)
 {
-    ReloadDevices();
+    m_devices = ReadDevices(eRender);
     winrt::com_ptr<IMMDevice> device;
     auto const status = m_enumerator ? m_enumerator->GetDefaultAudioEndpoint(eRender, m_primaryRole, device.put()) : E_UNEXPECTED;
     if (AudioServiceUnavailable(status))
@@ -992,7 +1153,6 @@ MasterVolumeState AudioStateService::ReadMasterVolume()
 {
     MasterVolumeState state{};
     state.masterWrite = m_appliedMasterWrite;
-    m_masterMeterGain = 0;
     if (m_endpointVolume)
     {
         float volume{};
@@ -1002,12 +1162,6 @@ MasterVolumeState AudioStateService::ReadMasterVolume()
         state.deviceAvailable = SUCCEEDED(volumeStatus) && SUCCEEDED(muteStatus);
         state.masterVolume = Percent(volume);
         state.masterMuted = muted != FALSE;
-        float decibels{};
-        if (state.deviceAvailable && !state.masterMuted && volume > 0
-            && SUCCEEDED(m_endpointVolume->GetMasterVolumeLevel(&decibels)))
-        {
-            m_masterMeterGain = std::pow(10.0f, decibels / 20.0f);
-        }
         if (AudioServiceUnavailable(volumeStatus) || AudioServiceUnavailable(muteStatus))
         {
             SignalAudioRestart();
@@ -1069,30 +1223,51 @@ void AudioStateService::Publish(bool refreshAllSessions)
 
 void AudioStateService::PublishPeaks()
 {
-    if (!m_meteringRequested) return;
+    bool const mixer = m_meteringRequested;
+    if (!mixer && !m_taskbarMeteringRequested) return;
     auto& snapshot = m_sampledPeaks;
     snapshot.sampledAt = std::chrono::steady_clock::now();
     snapshot.deviceId = m_deviceId;
-    snapshot.master = {};
+    snapshot.masterPeak = 0;
     float masterPeak{};
     if (m_masterMeter && SUCCEEDED(m_masterMeter->GetPeakValue(&masterPeak)))
     {
-        snapshot.master = {masterPeak, masterPeak * m_masterMeterGain};
+        snapshot.masterPeak = masterPeak;
     }
-    for (auto& group : snapshot.sessions) group.levels = {};
-    for (auto const& session : m_sessions)
+    if (snapshot.masterPeak > 0) m_lastNonzeroPeak = snapshot.sampledAt;
+    if (mixer)
     {
-        float peak{};
-        if (session.meter && SUCCEEDED(session.meter->GetPeakValue(&peak)))
+        for (auto& group : snapshot.sessions) group.levels = {};
+        for (auto const& session : m_sessions)
         {
-            auto& levels = snapshot.sessions[session.peakGroup].levels;
-            levels.source = std::max(levels.source, peak);
-            levels.output = std::max(levels.output, peak * session.meterGain);
+            float peak{};
+            if (session.meter && SUCCEEDED(session.meter->GetPeakValue(&peak)))
+            {
+                auto& levels = snapshot.sessions[session.peakGroup].levels;
+                levels.source = std::max(levels.source, peak);
+                levels.output = std::max(levels.output, peak * session.meterGain);
+            }
         }
     }
+    else if (snapshot.sampledAt - m_lastNonzeroPeak > std::chrono::seconds(1))
+    {
+        // The ring has finished fading. Wait for a new nonzero peak before waking the UI.
+        return;
+    }
+
     std::lock_guard lock(m_peakMutex);
-    if (!m_meteringRequested) return;
-    m_latestPeaks = snapshot;
+    if (!m_meteringRequested && !m_taskbarMeteringRequested) return;
+    if (mixer)
+    {
+        m_latestPeaks = snapshot;
+    }
+    else
+    {
+        m_latestPeaks.deviceId = snapshot.deviceId;
+        m_latestPeaks.sampledAt = snapshot.sampledAt;
+        m_latestPeaks.masterPeak = snapshot.masterPeak;
+        m_latestPeaks.sessions.clear();
+    }
     m_peaksReady = true;
     if (!m_peakMessagePending)
     {

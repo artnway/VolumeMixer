@@ -117,11 +117,7 @@ namespace winrt::VolumeMixer::implementation
 
         void DrawPeak(Media::TranslateTransform const& offset, double height, float& displayed, float peak, float decay)
         {
-            displayed = std::max(std::clamp(peak, 0.0f, 1.0f), displayed * decay);
-            if (displayed < 0.005f)
-            {
-                displayed = 0;
-            }
+            displayed = ::AudioMeter::Smooth(displayed, peak, decay);
             auto const y = height * (1 - displayed);
             if (std::abs(offset.Y() - y) >= 0.5 || (displayed == 0 && offset.Y() != y))
             {
@@ -1039,13 +1035,15 @@ namespace winrt::VolumeMixer::implementation
         {
             return;
         }
-        // Keep the previous decay curve even when the timer is late or the UI skips samples.
-        using Milliseconds = std::chrono::duration<float, std::milli>;
-        auto const elapsed = m_lastPeakSample.time_since_epoch().count() == 0
-            ? Milliseconds{20} : Milliseconds{snapshot.sampledAt - m_lastPeakSample};
+        auto const decay = ::AudioMeter::Decay(snapshot.sampledAt, m_lastPeakSample);
         m_lastPeakSample = snapshot.sampledAt;
-        auto const decay = std::pow(0.72f, elapsed.count() / 40.0f);
-        m_deviceMeter.Update(snapshot.master, decay);
+        auto const height = m_deviceMeter.layers.ActualHeight();
+        DrawPeak(m_deviceMeter.sourceOffset, height, m_deviceMeter.displayedSource, snapshot.masterPeak, decay);
+        auto const fader = m_snapshot.deviceAvailable && !m_snapshot.masterMuted
+            ? static_cast<float>(DeviceSlider().Value() / 100.0)
+            : 0.0f;
+        DrawPeak(m_deviceMeter.outputOffset, height, m_deviceMeter.displayedOutput,
+            m_deviceMeter.displayedSource * fader, 0.0f);
         for (auto const& peak : snapshot.sessions)
         {
             auto const found = m_sessions.find(peak.appId);

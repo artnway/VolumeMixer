@@ -1,9 +1,9 @@
 #pragma once
 
-struct IMMDeviceEnumerator;
+#include <mmdeviceapi.h>
 
 class PolicyConfigAdapter final
 {
 public:
-    static HRESULT SetDefaultPlaybackDevice(IMMDeviceEnumerator& devices, std::wstring const& deviceId, unsigned roles);
+    static HRESULT SetDefaultDevice(IMMDeviceEnumerator& devices, EDataFlow flow, std::wstring const& deviceId, unsigned roles);
 };

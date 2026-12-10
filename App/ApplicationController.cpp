@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <winrt/Windows.UI.ViewManagement.h>
 #include "ApplicationController.h"
 #include "../AppResources.h"
 #include <windowsx.h>
@@ -71,8 +72,8 @@ bool ApplicationController::Initialize()
     m_taskbar.Initialize(m_host);
     ReadTaskbarTheme();
     m_hotkeyError = m_hotkeys.Initialize(m_host, m_settings.hotkeys);
-    ApplySettings();
     m_audio.Start(m_host, AudioStateMessage, m_settings.deviceRoleMask, m_settings.hiddenDevices);
+    ApplySettings();
     if (!m_settings.startMinimized)
     {
         ShowMixer(TrayAnchor());
@@ -114,6 +115,10 @@ void ApplicationController::FinishExit()
     while (PeekMessageW(&pending, m_host, AudioStateService::MasterStateMessage, AudioStateService::MasterStateMessage, PM_REMOVE))
     {
         delete reinterpret_cast<MasterVolumeState*>(pending.lParam);
+    }
+    while (PeekMessageW(&pending, m_host, AudioStateService::CaptureStateMessage, AudioStateService::CaptureStateMessage, PM_REMOVE))
+    {
+        delete reinterpret_cast<CaptureState*>(pending.lParam);
     }
     while (PeekMessageW(&pending, m_host, AudioStateMessage, AudioStateMessage, PM_REMOVE))
     {
@@ -165,6 +170,9 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
         case AudioStateService::MasterStateMessage:
             delete reinterpret_cast<MasterVolumeState*>(lParam);
             return 0;
+        case AudioStateService::CaptureStateMessage:
+            delete reinterpret_cast<CaptureState*>(lParam);
+            return 0;
         case WM_CLOSE:
             return 0;
         case WM_DESTROY:
@@ -211,6 +219,7 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
         return 0;
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
         ReadTaskbarTheme();
         if (m_mixer)
         {
@@ -245,6 +254,15 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
                 m_audio.AdjustMasterVolume(static_cast<int>(lParam) * m_settings.wheelStep / 100.0);
             }
             break;
+        case TaskbarWidgetManager::Input::CaptureMute:
+            m_audio.ToggleCaptureMute();
+            break;
+        case TaskbarWidgetManager::Input::CaptureVolume:
+            if (m_settings.taskbarWheelEnabled)
+            {
+                m_audio.AdjustCaptureVolume(static_cast<int>(lParam) * m_settings.wheelStep / 100.0);
+            }
+            break;
         case TaskbarWidgetManager::Input::Device:
             if (m_settings.taskbarWheelEnabled)
             {
@@ -271,11 +289,29 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
         }
         return 0;
     }
+    case AudioStateService::CaptureStateMessage:
+        if (std::unique_ptr<CaptureState> state{reinterpret_cast<CaptureState*>(lParam)}; state)
+        {
+            m_capture = std::move(*state);
+            RefreshCaptureWidget();
+        }
+        else if (FAILED(static_cast<HRESULT>(wParam)))
+        {
+            MessageBoxW(hwnd, L"Windows could not switch the recording device.", L"Volume Mixer", MB_OK | MB_ICONWARNING);
+        }
+        return 0;
     case AudioStateService::PeakStateMessage:
     {
-        if (m_audio.TakeLatestPeaks(m_peaks) && m_mixer && IsWindowVisible(m_mixer->Handle()))
+        if (m_audio.TakeLatestPeaks(m_peaks))
         {
-            m_mixer->ApplyPeaks(m_peaks);
+            if (m_mixer && IsWindowVisible(m_mixer->Handle())) m_mixer->ApplyPeaks(m_peaks);
+            if (m_taskbarMetering && m_peaks.deviceId == m_outputDeviceId)
+            {
+                auto const decay = AudioMeter::Decay(m_peaks.sampledAt, m_lastTaskbarPeak);
+                m_lastTaskbarPeak = m_peaks.sampledAt;
+                m_taskbarSourcePeak = AudioMeter::Smooth(m_taskbarSourcePeak, m_peaks.masterPeak, decay);
+                m_taskbar.SetOutputPeak(static_cast<unsigned>(std::lround(m_taskbarSourcePeak * m_masterState.masterVolume)));
+            }
         }
         return 0;
     }
@@ -362,6 +398,11 @@ LRESULT ApplicationController::HandleMessage(HWND hwnd, UINT message, WPARAM wPa
             m_audio.ToggleMasterMute();
             return 0;
         }
+        if (LOWORD(wParam) == MenuMuteCapture)
+        {
+            m_audio.ToggleCaptureMute();
+            return 0;
+        }
         if (LOWORD(wParam) == MenuExit)
         {
             Exit();
@@ -432,20 +473,38 @@ void ApplicationController::ShowTrayMenu(POINT anchor)
     }
     auto devices = m_devices;
     std::erase_if(devices, [&](auto const& device) { return std::ranges::find(m_settings.hiddenDevices, device.id) != m_settings.hiddenDevices.end(); });
-    for (size_t index = 0; index < devices.size(); ++index)
+    auto const inputs = m_capture.devices;
+    auto const appendDevices = [&](std::vector<AudioDeviceModel> const& list, UINT_PTR first)
     {
-        auto const& device = devices[index];
-        auto name = device.name;
-        for (size_t amp{}; (amp = name.find(L'&', amp)) != std::wstring::npos; amp += 2)
+        for (size_t index = 0; index < list.size(); ++index)
         {
-            name.insert(amp, 1, L'&');
+            auto const& device = list[index];
+            auto name = device.name;
+            for (size_t amp{}; (amp = name.find(L'&', amp)) != std::wstring::npos; amp += 2)
+            {
+                name.insert(amp, 1, L'&');
+            }
+            AppendMenuW(menu, MF_STRING | (device.isDefault ? MF_CHECKED : 0), first + index, name.c_str());
         }
-        AppendMenuW(menu, MF_STRING | (device.isDefault ? MF_CHECKED : 0), MenuDevice + index, name.c_str());
+    };
+    auto const firstInput = MenuDevice + devices.size();
+    if (!inputs.empty())
+    {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Recording device");
+        appendDevices(inputs, firstInput);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
-    if (!devices.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (!devices.empty())
+    {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"Playback device");
+        appendDevices(devices, MenuDevice);
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     AppendMenuW(menu, MF_STRING, MenuOpen, L"Open Mixer");
     AppendMenuW(menu, MF_STRING | (m_masterState.deviceAvailable ? 0 : MF_GRAYED),
-        MenuMute, m_masterState.masterMuted ? L"Unmute" : L"Mute");
+        MenuMute, m_masterState.masterMuted ? L"Unmute audio" : L"Mute audio");
+    AppendMenuW(menu, MF_STRING | (m_capture.available ? 0 : MF_GRAYED),
+        MenuMuteCapture, m_capture.muted ? L"Unmute microphone" : L"Mute microphone");
     AppendMenuW(menu, MF_STRING, MenuSettings, L"Settings");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, MenuExit, L"Exit");
@@ -455,6 +514,10 @@ void ApplicationController::ShowTrayMenu(POINT anchor)
     if (command >= MenuDevice && static_cast<size_t>(command - MenuDevice) < devices.size())
     {
         m_audio.SwitchToDevice(devices[command - MenuDevice].id);
+    }
+    else if (command >= firstInput && command - firstInput < inputs.size())
+    {
+        m_audio.SwitchCaptureDevice(inputs[command - firstInput].id);
     }
     else if (command == MenuOpen)
     {
@@ -562,7 +625,10 @@ void ApplicationController::ApplySettings()
     {
         m_mixer->ApplySettings(m_settings);
     }
-    m_taskbar.SetEnabled(m_settings.integrationMode != IntegrationMode::TrayOnly);
+    bool const taskbarEnabled = m_settings.integrationMode != IntegrationMode::TrayOnly;
+    m_taskbar.SetEnabled(taskbarEnabled);
+    m_audio.SetCaptureActivityEnabled(taskbarEnabled && m_settings.showTaskbarMicrophone);
+    RefreshCaptureWidget();
     RefreshWidgetLayout(true);
 }
 
@@ -570,7 +636,15 @@ void ApplicationController::UpdateIntegration(AudioSnapshot const& snapshot)
 {
     auto const device = std::ranges::find(snapshot.devices, true, &AudioDeviceModel::isDefault);
     bool const headphones = device != snapshot.devices.end() && device->headphones;
-    bool const identityChanged = !m_hasAudioState || m_deviceName != snapshot.deviceName || m_headphones != headphones;
+    bool const outputChanged = m_outputDeviceId != snapshot.deviceId;
+    bool const identityChanged = !m_hasAudioState || outputChanged || m_deviceName != snapshot.deviceName || m_headphones != headphones;
+    if (outputChanged)
+    {
+        m_outputDeviceId = snapshot.deviceId;
+        m_lastTaskbarPeak = {};
+        m_taskbarSourcePeak = 0;
+        m_taskbar.SetOutputPeak(0);
+    }
     m_hasAudioState = true;
     if (identityChanged) m_deviceName = snapshot.deviceName;
     m_headphones = headphones;
@@ -591,13 +665,38 @@ bool ApplicationController::UpdateMasterState(MasterVolumeState const& state)
     return changed;
 }
 
+void ApplicationController::RefreshCaptureWidget()
+{
+    auto const device = std::ranges::find(m_capture.devices, m_capture.deviceId, &AudioDeviceModel::id);
+    auto tooltip = device != m_capture.devices.end() ? device->name : std::wstring{L"Microphone"};
+    if (m_capture.available)
+    {
+        tooltip += L" — " + std::to_wstring(m_capture.volume) + L"%";
+        if (m_capture.muted) tooltip += L" (Muted)";
+    }
+    if (m_capture.inUse) tooltip += L" — Microphone in use";
+    bool const hasMicrophone = std::ranges::any_of(m_capture.devices, &AudioDeviceModel::microphone);
+    m_taskbar.UpdateCapture(m_settings.showTaskbarMicrophone && hasMicrophone && m_capture.available,
+        m_capture.volume, m_capture.muted, m_capture.inUse, tooltip);
+}
+
 void ApplicationController::ReadTaskbarTheme()
 {
     DWORD light{};
     DWORD size = sizeof(light);
     m_lightTaskbar = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && light != 0;
-    m_taskbar.SetLightTheme(m_lightTaskbar);
+    auto activityColor = m_lightTaskbar ? RGB(168, 71, 36) : RGB(250, 166, 131);
+    try
+    {
+        using namespace winrt::Windows::UI::ViewManagement;
+        auto const color = UISettings().GetColorValue(m_lightTaskbar ? UIColorType::AccentDark2 : UIColorType::AccentLight3);
+        activityColor = RGB(color.R, color.G, color.B);
+    }
+    catch (winrt::hresult_error const&)
+    {
+    }
+    m_taskbar.SetTheme(m_lightTaskbar, activityColor);
 }
 
 void ApplicationController::HandleMiddleClick()
@@ -619,6 +718,7 @@ void ApplicationController::RefreshWidgetLayout(bool refreshIntegration)
     if (widgetVisible) m_widgetMissingSince = 0;
     else if (m_widgetVisibleSince) m_widgetMissingSince = now;
     m_widgetVisibleSince = widgetVisible ? (m_widgetVisibleSince ? m_widgetVisibleSince : now) : 0;
+    RefreshTaskbarMetering();
     // Allow Explorer to settle briefly before switching an established widget to the tray.
     bool const widgetUnavailable = !widgetVisible
         && (m_trayWanted || !m_widgetMissingSince || now - m_widgetMissingSince >= WidgetLossGraceMs);
@@ -642,6 +742,18 @@ void ApplicationController::RefreshWidgetLayout(bool refreshIntegration)
     RefreshIntegration(wantTray);
 }
 
+void ApplicationController::RefreshTaskbarMetering()
+{
+    bool const enabled = m_settings.showTaskbarPlaybackPeak && m_widgetVisibleSince
+        && m_masterState.deviceAvailable && !m_masterState.masterMuted && m_masterState.masterVolume != 0;
+    if (enabled == m_taskbarMetering) return;
+    m_taskbarMetering = enabled;
+    m_lastTaskbarPeak = {};
+    m_taskbarSourcePeak = 0;
+    if (!enabled) m_taskbar.SetOutputPeak(0);
+    m_audio.SetTaskbarMetering(enabled);
+}
+
 void ApplicationController::RefreshIntegration(bool initializeTray)
 {
     auto const tooltip = m_hasAudioState && m_masterState.deviceAvailable
@@ -657,6 +769,11 @@ void ApplicationController::RefreshIntegration(bool initializeTray)
     m_taskbar.Update(m_masterState.deviceAvailable, m_masterState.masterVolume, m_masterState.masterMuted,
         !m_settings.alwaysShowSpeaker && m_headphones,
         m_settings.taskbarIndicator == TaskbarIndicator::VolumePercentage, m_settings.zeroWhenMuted, tooltip);
+    RefreshTaskbarMetering();
+    if (m_taskbarMetering)
+    {
+        m_taskbar.SetOutputPeak(static_cast<unsigned>(std::lround(m_taskbarSourcePeak * m_masterState.masterVolume)));
+    }
 }
 
 POINT ApplicationController::TrayAnchor() const

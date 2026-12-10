@@ -105,6 +105,8 @@ SettingsModel SettingsManager::Load() const
         settings.showChannelPercentages = ReadBoolean(json, L"showChannelPercentages", false);
         settings.taskbarWheelEnabled = ReadBoolean(json, L"taskbarWheelEnabled", true);
         settings.alwaysShowSpeaker = ReadBoolean(json, L"alwaysShowSpeaker", ReadBoolean(json, L"alwaysShowHeadphones", false));
+        settings.showTaskbarMicrophone = ReadBoolean(json, L"showTaskbarMicrophone", settings.showTaskbarMicrophone);
+        settings.showTaskbarPlaybackPeak = ReadBoolean(json, L"showTaskbarPlaybackPeak", settings.showTaskbarPlaybackPeak);
         settings.zeroWhenMuted = ReadBoolean(json, L"zeroWhenMuted", false);
         settings.startMinimized = ReadBoolean(json, L"startMinimized", false);
         settings.hideOnFocusLoss = ReadBoolean(json, L"hideOnFocusLoss", true);
@@ -241,6 +243,8 @@ bool SettingsManager::Save(SettingsModel const& settings) const try
     json.SetNamedValue(L"showChannelPercentages", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.showChannelPercentages));
     json.SetNamedValue(L"taskbarWheelEnabled", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.taskbarWheelEnabled));
     json.SetNamedValue(L"alwaysShowSpeaker", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.alwaysShowSpeaker));
+    json.SetNamedValue(L"showTaskbarMicrophone", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.showTaskbarMicrophone));
+    json.SetNamedValue(L"showTaskbarPlaybackPeak", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.showTaskbarPlaybackPeak));
     json.SetNamedValue(L"zeroWhenMuted", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.zeroWhenMuted));
     json.SetNamedValue(L"startMinimized", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.startMinimized));
     json.SetNamedValue(L"hideOnFocusLoss", winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(settings.hideOnFocusLoss));

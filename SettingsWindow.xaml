@@ -101,6 +101,19 @@
                         </Grid>
                         <Border Style="{StaticResource RowSeparator}"/>
                         <Grid Style="{StaticResource SettingRow}" ColumnSpacing="12" ColumnDefinitions="*,Auto">
+                            <TextBlock Text="Show playback peak meter" VerticalAlignment="Center"/>
+                            <ToggleSwitch x:Name="ShowPlaybackPeakToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
+                                          AutomationProperties.Name="Show playback peak meter"/>
+                        </Grid>
+                        <Border Style="{StaticResource RowSeparator}"/>
+                        <Grid Style="{StaticResource SettingRow}" ColumnSpacing="12" ColumnDefinitions="*,Auto">
+                            <TextBlock Text="Show microphone" VerticalAlignment="Center"/>
+                            <ToggleSwitch x:Name="ShowMicrophoneToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
+                                          AutomationProperties.Name="Show microphone"
+                                          ToolTipService.ToolTip="Show the microphone ring when Windows detects a microphone."/>
+                        </Grid>
+                        <Border Style="{StaticResource RowSeparator}"/>
+                        <Grid Style="{StaticResource SettingRow}" ColumnSpacing="12" ColumnDefinitions="*,Auto">
                             <TextBlock Text="Always show speaker" VerticalAlignment="Center"/>
                             <ToggleSwitch x:Name="AlwaysSpeakerToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
                                           AutomationProperties.Name="Always show speaker"

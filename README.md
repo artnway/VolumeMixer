@@ -1,6 +1,6 @@
 # Volume Mixer for Windows 11
 
-A native C++20 and WinUI 3 volume mixer with vertical faders for your output device and individual apps. Adjusting the master volume preserves each app's volume setting.
+A native C++20 and WinUI 3 volume mixer for Windows 11 with vertical faders for playback and individual apps. The taskbar widget adds microphone mute and input level, recording and playback device switching, and an optional playback peak meter. Adjusting the master volume preserves each app's volume setting.
 
 [![Latest version — download the installer](https://img.shields.io/github/v/release/artnway/VolumeMixer?label=Latest%20version&style=for-the-badge&color=1b7136)](https://github.com/artnway/VolumeMixer/releases/latest/download/VolumeMixer-Setup-x64.exe)
 
@@ -15,6 +15,10 @@ The installer is unsigned, so Windows SmartScreen may show a warning. [Release n
 
 ## Screenshots
 
+![Taskbar microphone in use and red playback peak meter](Screenshots/Publication-Preview/taskbar-microphone-and-peak.gif)
+
+*The microphone ring uses the Windows accent during capture. The red arc shows the live playback peak.*
+
 ![Volume Mixer with the Mica Alt background](Screenshots/Publication-Preview/mixer-Mica.png)
 
 - **Mixer backgrounds** · [Mica Alt](Screenshots/Publication-Preview/mixer-Mica.png) · [Acrylic](Screenshots/Publication-Preview/mixer-Acrylic.png) · [Clear Glass](Screenshots/Publication-Preview/mixer-ClearGlass.png) · [Liquid Glass](Screenshots/Publication-Preview/mixer-LiquidGlass.png)
@@ -25,15 +29,17 @@ The installer is unsigned, so Windows SmartScreen may show a warning. [Release n
 
 ## Controls
 
-- Click the taskbar widget or tray icon to toggle the mixer. Right-click for output devices, mute, and Settings.
+- Click the taskbar widget or tray icon to toggle the mixer. Right-click either taskbar ring or the tray icon for recording and playback devices, separate mute actions, and Settings.
 - The taskbar ring shows master volume around a speaker icon or a number from 0 to 100. Scroll over the widget to adjust volume or hold Ctrl while scrolling to switch devices. The default volume step is 2%.
 - Use **Settings → Taskbar → Middle-click action** to choose mute/unmute or switch to the next output device. The default is mute/unmute. Device switching follows the same favorites order as the keyboard shortcut.
+- To show the master peak in red within the taskbar volume arc, turn on **Settings → Taskbar → Show playback peak meter**. It is off by default.
+- Scroll over the microphone ring to adjust the default recording device's input level. Middle-click the ring to mute or unmute it. The ring uses the Windows accent while an app is using a microphone. Use **Settings → Taskbar → Show microphone** to hide the ring.
 - In the mixer, click the output device icon to cycle through devices or right-click to see the list. In **Settings → Devices**, you can hide outputs and reorder favorites. Disconnected outputs are skipped. Without favorites, cycling uses all available visible outputs.
 - Open an app channel's menu to enter a volume, pin the channel, or hide it. You can reorder pinned channels. If an app has multiple audio sessions, its fader and meter show the highest volume and peak, respectively. Moving the fader adjusts all of that app's current sessions.
 - The mixer opens at the right edge of the monitor's work area. Drag a blank area to move it or drag an edge or corner to resize it. Its position and size are saved. The dot in the upper-right corner turns white when the mixer is pinned.
 - **Apply** in Settings saves changes without closing the window. In **Settings → Shortcuts**, select a field and press a key combination. Delete or Backspace clears it. The default shortcut for the next output device is `Ctrl+Alt+V`.
 
-The white knob shows the set volume. In silence the track is translucent. During playback, the gray meter shows the peak before the volume control and the accent-colored meter shows the estimated peak after it. For the output device, the estimate accounts for the endpoint gain in decibels. [Microsoft Core Audio peak meter documentation](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
+The white knob shows the set volume. In silence the track is translucent. During playback, the gray meter shows the peak before the volume control and the accent-colored meter shows the estimated peak after it. On the output channel, the colored meter scales the gray peak by the fader percentage. A 50% peak with the fader at 50% displays as 25%. [Microsoft Core Audio peak meter documentation](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nn-endpointvolume-iaudiometerinformation)
 
 ### Backgrounds
 
@@ -45,7 +51,7 @@ Settings are stored in `%LOCALAPPDATA%\VolumeMixer\settings.json`.
 
 ### Taskbar compatibility
 
-The widget is a transparent Win32 window positioned in Explorer's taskbar next to the notification area. It checks the taskbar layout via UI Automation on a separate MTA thread. The ring shrinks when space is limited. The mixer stays accessible through the tray when there is too little space, the layout is unsupported, or taskbar auto-hide is enabled. If the widget does not receive mouse wheel input, enable scrolling over inactive windows in Windows mouse settings. [UI Automation threading](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)
+The widget is a transparent Win32 window positioned in Explorer's taskbar next to the notification area. It checks the taskbar layout via UI Automation on a separate MTA thread. The rings shrink when space is limited. If only one ring fits, the output ring stays visible and its menu still offers recording controls. The mixer stays accessible through the tray when there is too little space, the layout is unsupported, or taskbar auto-hide is enabled. If the widget does not receive mouse wheel input, enable scrolling over inactive windows in Windows mouse settings. [UI Automation threading](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)
 
 Switching the default audio device uses the undocumented PolicyConfig interface, isolated in `Audio/PolicyConfigAdapter.cpp`. The active roles are verified through MMDevice after switching. [Implementation and test notes](IMPLEMENTATION.md)
 

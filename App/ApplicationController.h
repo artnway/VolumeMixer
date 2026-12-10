@@ -31,6 +31,8 @@ private:
     bool UpdateMasterState(MasterVolumeState const& state);
     void ReadTaskbarTheme();
     void RefreshIntegration(bool initializeTray = false);
+    void RefreshCaptureWidget();
+    void RefreshTaskbarMetering();
     void RefreshWidgetLayout(bool refreshIntegration = false);
     POINT TrayAnchor() const;
 
@@ -41,6 +43,7 @@ private:
     static constexpr UINT MenuExit = 1002;
     static constexpr UINT MenuSettings = 1003;
     static constexpr UINT MenuMute = 1004;
+    static constexpr UINT MenuMuteCapture = 1005;
     static constexpr UINT MenuDevice = 1100;
 
     HWND m_host{ nullptr };
@@ -56,6 +59,10 @@ private:
     ULONGLONG m_widgetVisibleSince{};
     ULONGLONG m_widgetMissingSince{};
     std::wstring m_deviceName;
+    std::wstring m_outputDeviceId;
+    bool m_taskbarMetering{};
+    float m_taskbarSourcePeak{};
+    std::chrono::steady_clock::time_point m_lastTaskbarPeak;
     std::wstring m_hotkeyError;
     std::vector<AudioDeviceModel> m_devices;
     winrt::com_ptr<winrt::VolumeMixer::implementation::MainWindow> m_mixer;
@@ -70,5 +77,6 @@ private:
     AudioStateService m_audio;
     AudioPeakSnapshot m_peaks;
     MasterVolumeState m_masterState;
+    CaptureState m_capture;
     std::unique_ptr<AudioSnapshot> m_pendingMixerSnapshot;
 };

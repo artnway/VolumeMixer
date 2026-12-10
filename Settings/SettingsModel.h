@@ -61,6 +61,8 @@ struct SettingsModel
     bool showChannelPercentages{ false };
     bool taskbarWheelEnabled{ true };
     bool alwaysShowSpeaker{};
+    bool showTaskbarMicrophone{ true };
+    bool showTaskbarPlaybackPeak{};
     bool zeroWhenMuted{ false };
     bool startMinimized{ false };
     bool hideOnFocusLoss{ true };
